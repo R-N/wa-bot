@@ -13,8 +13,28 @@ const whitelistEnv = process.env.WEBHOOK_WHITELIST || ''
 const blacklist = blacklistEnv.split(',').map(f => f.trim()).filter(Boolean)
 const whitelist = whitelistEnv.split(',').map(f => f.trim()).filter(Boolean)
 
-export const createServer = (getSock, queueMessage) => {
+// Returns true when the request carries a valid HMAC signature.
+const verifySignature = (req) => {
+	const providedSig = req.get('X-Signature')
+	if (!providedSig) return false
+
+	const expectedSig = crypto.createHmac('sha256', WEBHOOK_SECRET)
+		.update(req.rawBody)
+		.digest(HMAC_ENCODING)
+
+	// Constant-time compare to avoid timing leaks.
+	const a = Buffer.from(providedSig)
+	const b = Buffer.from(expectedSig)
+	return a.length === b.length && crypto.timingSafeEqual(a, b)
+}
+
+// Awaited so every route is registered before the caller starts listening.
+export const createServer = async (getSock, queueMessage) => {
 	const app = express()
+
+	if (!WEBHOOK_SECRET) {
+		console.warn('WARNING: WEBHOOK_SECRET is not set. Webhook endpoints will reject all requests (fail-closed).')
+	}
 
 	// Raw body parser to preserve body for signature check
 	app.use(express.json({
@@ -26,58 +46,54 @@ export const createServer = (getSock, queueMessage) => {
 	const __dirname = path.dirname(fileURLToPath(import.meta.url))
 	const webhooksDir = path.join(__dirname, 'webhooks')
 
-	fs.readdirSync(webhooksDir).forEach(file => {
-		if (file.endsWith('.js')) {
-			const fileName = file.replace('.js', '')
+	const files = fs.readdirSync(webhooksDir).filter(f => f.endsWith('.js'))
 
-			if (blacklist.includes(fileName)) {
-				console.log(`Skipped blacklisted webhook: ${file}`)
-				return
-			}
+	for (const file of files) {
+		const fileName = file.replace('.js', '')
 
-			if (whitelist.length > 0 && !whitelist.includes(fileName)) {
-				console.log(`Skipped non-whitelisted webhook: ${file}`)
-				return
-			}
-
-			import(`./webhooks/${file}`).then(module => {
-				if (module.enabled === false && !whitelist.includes(fileName)) {
-					console.log(`Skipped disabled webhook: ${file}`)
-					return
-				}
-
-				const route = module.path || `/${fileName}`
-				const method = (module.method || 'post').toLowerCase()
-
-				if (typeof module.default === 'function' && app[method]) {
-					app[method](route, (req, res) => {
-						if (WEBHOOK_SECRET) {
-							const providedSig = req.get('X-Signature')
-
-							if (!providedSig) {
-								return res.status(400).send('Missing signature')
-							}
-
-							const expectedSig = crypto.createHmac('sha256', WEBHOOK_SECRET)
-								.update(req.rawBody)
-								.digest(HMAC_ENCODING)
-
-							if (providedSig !== expectedSig) {
-								return res.status(403).send('Invalid signature')
-							}
-						}
-
-						module.default(req, res, getSock(), queueMessage)
-					})
-					console.log(`Loaded webhook ${method.toUpperCase()} ${route}`)
-				} else {
-					console.warn(`Invalid webhook file: ${file}`)
-				}
-			}).catch(err => {
-				console.error(`Failed to load webhook ${file}:`, err)
-			})
+		if (blacklist.includes(fileName)) {
+			console.log(`Skipped blacklisted webhook: ${file}`)
+			continue
 		}
-	})
+
+		if (whitelist.length > 0 && !whitelist.includes(fileName)) {
+			console.log(`Skipped non-whitelisted webhook: ${file}`)
+			continue
+		}
+
+		let module
+		try {
+			module = await import(`./webhooks/${file}`)
+		} catch (err) {
+			console.error(`Failed to load webhook ${file}:`, err)
+			continue
+		}
+
+		if (module.enabled === false && !whitelist.includes(fileName)) {
+			console.log(`Skipped disabled webhook: ${file}`)
+			continue
+		}
+
+		const route = module.path || `/${fileName}`
+		const method = (module.method || 'post').toLowerCase()
+
+		if (typeof module.default !== 'function' || !app[method]) {
+			console.warn(`Invalid webhook file: ${file}`)
+			continue
+		}
+
+		app[method](route, (req, res) => {
+			// Fail closed: no secret configured -> no access.
+			if (!WEBHOOK_SECRET) {
+				return res.status(503).send('Webhook auth not configured')
+			}
+			if (!verifySignature(req)) {
+				return res.status(403).send('Invalid or missing signature')
+			}
+			module.default(req, res, getSock(), queueMessage)
+		})
+		console.log(`Loaded webhook ${method.toUpperCase()} ${route}`)
+	}
 
 	return app
 }

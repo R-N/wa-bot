@@ -1,6 +1,8 @@
 import { createClient } from 'redis';
 import { InMemoryRedis } from './memory.js'; // Adjust path
 
+const SESSION_TTL = parseInt(process.env.SESSION_TTL || '3600', 10);
+
 export class ChatSessionManager {
   constructor(botId, redisUrl = null) {
     redisUrl = redisUrl || process.env.REDIS_URL;
@@ -11,14 +13,17 @@ export class ChatSessionManager {
 
   async init() {
     try {
-      const redisClient = createClient({ 
+      const redisClient = createClient({
         url: this.redisUrl,
         socket: {
-          // connectTimeout: 2000,
-          reconnectStrategy: () => false,
+          connectTimeout: 2000,
+          // Reconnect with capped exponential backoff instead of giving up.
+          reconnectStrategy: (retries) => Math.min(retries * 200, 5000),
         },
       });
-      // redisClient.on('error', (err) => console.error('Redis Client Error', err));
+      // Keep an error listener attached; without it redis emits an
+      // unhandled 'error' event that can crash the process.
+      redisClient.on('error', (err) => console.error('Redis Client Error:', err.message));
       await redisClient.connect();
       this.client = redisClient;
     } catch (err) {

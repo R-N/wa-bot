@@ -34,12 +34,19 @@ export const createMessagingHelpers = (sockRef) => {
 		if (processingQueue) return
 		processingQueue = true
 
-		while (messageQueue.length) {
-			const { jid, msg } = messageQueue.shift()
-			await sendMessageWTyping(jid, msg)
+		try {
+			while (messageQueue.length) {
+				const { jid, msg } = messageQueue.shift()
+				try {
+					await sendMessageWTyping(jid, msg)
+				} catch (err) {
+					// Don't let one failed send wedge the whole queue.
+					console.error(`Failed to send message to ${jid}:`, err?.message || err)
+				}
+			}
+		} finally {
+			processingQueue = false
 		}
-
-		processingQueue = false
 	}
 
 	return { queueMessage }

@@ -1,10 +1,12 @@
 import axios from 'axios';
+import crypto from 'crypto';
 import { PromptBuilder } from './prompt.js';
 
 export class LLMClient {
-  constructor({ url, role, model=null, headers={} }) {
+  constructor({ url, role, model=null, headers={}, hmacSecret=process.env.LLM_HMAC_SECRET }) {
     this.url = url;
     this.model = model;
+    this.hmacSecret = hmacSecret || null;
     this.promptBuilder = new PromptBuilder(role);
     this.headers = {
       'Content-Type': 'application/json',
@@ -13,8 +15,18 @@ export class LLMClient {
   }
 
   async send(payload, options={}){
-    const res = await axios.post(this.url, payload, {
-      headers: this.headers,
+    // Serialize ourselves so the HMAC is computed over the exact bytes sent.
+    const body = JSON.stringify(payload);
+    const headers = { ...this.headers };
+    if (this.hmacSecret) {
+      headers['X-HMAC-SIGNATURE'] = crypto
+        .createHmac('sha256', this.hmacSecret)
+        .update(body)
+        .digest('hex');
+    }
+
+    const res = await axios.post(this.url, body, {
+      headers,
       responseType: 'json'
     });
 

@@ -71,8 +71,6 @@ export default async (upsert, { getSock, queueMessage, sessionManager }) => {
 
 		const sock = getSock()
 
-		const isRelevant = await sessionManager.isTalkingToMe(msg);
-
 		if (!(await sessionManager.isTalkingToMe(msg))){
 			continue;
 		}

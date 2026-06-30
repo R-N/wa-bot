@@ -19,14 +19,26 @@ export class KnowledgeBaseEngine {
 
   async init(recreate=false) {
     this.model = await pipeline(
-      'feature-extraction', 
+      'feature-extraction',
       'Xenova/paraphrase-multilingual-MiniLM-L12-v2',
       // { config: { checkCompatibility: false } }
     );
+    await this.aclient.ensureLogin();
     await this.aclient.getPropDefs();
     await this.aclient.getDocs();
-    if (recreate)
+    if (recreate || !(await this.isIndexed()))
       await this.setupQdrant();
+  }
+
+  // True when the collection exists and already holds points.
+  async isIndexed() {
+    try {
+      const info = await this.qclient.getCollection(this.collectionName);
+      return (info?.points_count || 0) > 0;
+    } catch (err) {
+      // Collection missing -> not indexed yet.
+      return false;
+    }
   }
 
   async setupQdrant() {

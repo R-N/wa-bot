@@ -106,7 +106,7 @@ const main = async () => {
 	await loadHandlers();
 	await restartSock();
 
-	const app = createServer(getSock, queueMessage);
+	const app = await createServer(getSock, queueMessage);
 	app.listen(3000, () => {
 		console.log('Webhook server running on port 3000');
 	});

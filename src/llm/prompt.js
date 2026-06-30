@@ -20,20 +20,13 @@ export class PromptBuilder {
   buildSystemPart(article=null){
     let systemParts = [];
     if (this.role){
-      systemParts.push(this.role);
+      systemParts.push(this.role.trim());
     }
     if (article) {
       if (systemParts.length){
-        systemParts.push(`
-
-          -------
-
-        `);
+        systemParts.push(`-------`);
       }
-      systemParts.push(`
-        ### Artikel:
-        ${article}
-      `);
+      systemParts.push(`### Artikel:\n${article.trim()}`);
     }
     return systemParts;
   }
@@ -74,11 +67,7 @@ export class PromptBuilder {
 
     const history = chatHistory.map(({ senderId, message }) => {
       const role = this.getRole(senderId);
-      return `
-        <|im_start|>${role}
-        ${message.trim()}
-        <|im_end|>
-      `;
+      return `<|im_start|>${role}\n${message.trim()}\n<|im_end|>`;
     });
 
     let systemParts = this.buildSystemPart(article);
@@ -106,10 +95,7 @@ export class PromptBuilder {
     chatHistory = chatHistory || this.chatHistory;
 
     let history = chatHistory.map(({ senderId, message }) => {
-      return `
-        ### ${this.getRole(senderId)}:
-        ${message.trim()}
-      `;
+      return `### ${this.getRole(senderId)}:\n${message.trim()}`;
     });
     if (history.length){
       history = [
