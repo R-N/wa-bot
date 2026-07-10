@@ -1,6 +1,9 @@
 import { createClient } from 'redis';
 import { InMemoryRedis } from './memory.js'; // Adjust path
 
+const SESSION_TTL = parseInt(process.env.CHAT_SESSION_TTL_SECONDS || '900', 10);
+const HISTORY_MAX = parseInt(process.env.CHAT_HISTORY_MAX || '50', 10);
+
 export class ChatSessionManager {
   constructor(botId, redisUrl = null) {
     redisUrl = redisUrl || process.env.REDIS_URL;
@@ -11,14 +14,16 @@ export class ChatSessionManager {
 
   async init() {
     try {
-      const redisClient = createClient({ 
+      const redisClient = createClient({
         url: this.redisUrl,
         socket: {
-          // connectTimeout: 2000,
+          connectTimeout: 2000,
           reconnectStrategy: () => false,
         },
       });
-      // redisClient.on('error', (err) => console.error('Redis Client Error', err));
+      // Without a handler, a later connection drop emits an unhandled 'error'
+      // event that crashes the process. Log and let commands fail/reconnect.
+      redisClient.on('error', (err) => console.error('Redis Client Error:', err.message));
       await redisClient.connect();
       this.client = redisClient;
     } catch (err) {
@@ -34,10 +39,22 @@ export class ChatSessionManager {
   }
 
   extractMsg(msg){
-		const text = msg.message?.conversation || msg.message?.extendedTextMessage?.text
+		const m = msg.message || {};
+		// Unwrap ephemeral / view-once wrappers so their inner text is reachable.
+		const inner = m.ephemeralMessage?.message
+			|| m.viewOnceMessage?.message
+			|| m.viewOnceMessageV2?.message
+			|| m;
+		const text = inner.conversation
+			|| inner.extendedTextMessage?.text
+			|| inner.imageMessage?.caption
+			|| inner.videoMessage?.caption
+			|| inner.buttonsResponseMessage?.selectedDisplayText
+			|| inner.listResponseMessage?.title
+			|| null;
 		const senderId = msg.key.participant || msg.key.remoteJid;
 		const groupId = msg.key.remoteJid.includes('@g.us') ? msg.key.remoteJid : null;
-		const mentionedJidList = msg.message?.extendedTextMessage?.contextInfo?.mentionedJid || [];
+		const mentionedJidList = inner.extendedTextMessage?.contextInfo?.mentionedJid || [];
     return {
       text, senderId, groupId, mentionedJidList
     }
@@ -60,7 +77,7 @@ export class ChatSessionManager {
 
     const key = this.sessionKey(senderId, groupId);
     await this.client.setEx(key, SESSION_TTL, 'active');
-    await this.appendHistory(key, senderId, text);
+    if (text) await this.appendHistory(key, senderId, text);
   }
 
   async getChatHistory(senderId, groupId) {
@@ -72,6 +89,10 @@ export class ChatSessionManager {
   async appendHistory(sessionKey, senderId, message) {
     const historyKey = sessionKey + ':history';
     await this.client.rPush(historyKey, JSON.stringify({ senderId, message, at: Date.now() }));
+    // Cap history so long sessions don't grow unbounded and blow up the LLM context.
+    if (this.client.lTrim) {
+      await this.client.lTrim(historyKey, -HISTORY_MAX, -1);
+    }
     await this.client.expire(historyKey, SESSION_TTL);
   }
 

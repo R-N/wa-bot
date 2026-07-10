@@ -72,8 +72,8 @@ const loadHandlers = async () => {
 const restartSock = async () => {
 	({ sock, auth_info } = await startSock(logger))
 
-	const botId = auth_info.state.creds.me.id || sock.user.id;
-	console.log(botId);
+	const botId = auth_info.state.creds.me?.id || sock.user?.id || null;
+	console.log('Bot ID:', botId);
 	let sessionManager = null;
 	try{
 		sessionManager = new ChatSessionManager(

@@ -51,20 +51,25 @@ export const createServer = (getSock, queueMessage) => {
 
 				if (typeof module.default === 'function' && app[method]) {
 					app[method](route, (req, res) => {
-						if (WEBHOOK_SECRET) {
-							const providedSig = req.get('X-Signature')
+						// Default-deny: without a configured secret the endpoint can send
+						// WhatsApp messages to anyone, so refuse rather than run open.
+						if (!WEBHOOK_SECRET) {
+							return res.status(503).send('Webhook disabled: WEBHOOK_SECRET not set')
+						}
 
-							if (!providedSig) {
-								return res.status(400).send('Missing signature')
-							}
+						const providedSig = req.get('X-Signature')
+						if (!providedSig) {
+							return res.status(400).send('Missing signature')
+						}
 
-							const expectedSig = crypto.createHmac('sha256', WEBHOOK_SECRET)
-								.update(req.rawBody)
-								.digest(HMAC_ENCODING)
+						const expectedSig = crypto.createHmac('sha256', WEBHOOK_SECRET)
+							.update(req.rawBody || Buffer.alloc(0))
+							.digest(HMAC_ENCODING)
 
-							if (providedSig !== expectedSig) {
-								return res.status(403).send('Invalid signature')
-							}
+						const a = Buffer.from(providedSig)
+						const b = Buffer.from(expectedSig)
+						if (a.length !== b.length || !crypto.timingSafeEqual(a, b)) {
+							return res.status(403).send('Invalid signature')
 						}
 
 						module.default(req, res, getSock(), queueMessage)

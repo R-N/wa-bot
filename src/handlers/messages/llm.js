@@ -16,22 +16,6 @@ const llmReply = new LLMClient({
   role: process.env.LLM_REPLY_ROLE_FILE || "./assets/roles/reply.txt"
 });
 
-let initialized = false;
-let initializing = false;
-export const init = async () => {
-  try {
-    if (!initialized && !initializing) {
-      initializing = true;
-      await engine.init();
-      initialized = true;
-      initializing = false;
-    }
-  } catch (err) {
-    console.error('Engine init failed:', err);
-    return true;
-  }
-};
-
 const engine = new KnowledgeBaseEngine(
   {
     serverUrl: process.env.KB_SERVER_URL,
@@ -45,6 +29,22 @@ const engine = new KnowledgeBaseEngine(
     collectionName: process.env.QDRANT_COLLECTION || 'knowledge_base',
   }
 );
+
+let initialized = false;
+let initializing = false;
+export const init = async () => {
+  try {
+    if (!initialized && !initializing) {
+      initializing = true;
+      await engine.init();
+      initialized = true;
+      initializing = false;
+    }
+  } catch (err) {
+    initializing = false;
+    console.error('Engine init failed:', err);
+  }
+};
 
 export default async (msg, { text, senderId, groupId, queueReply, sessionManager }) => {
   if (!text) return false;
@@ -84,7 +84,7 @@ export default async (msg, { text, senderId, groupId, queueReply, sessionManager
     footer += "\n\nBaca lebih lanjut: \n" + article.metadata.url + "\n";
   }
   if (article.metadata.request){
-    footer += "\n\Link form request: \n" + article.metadata.request + "\n";
+    footer += "\n\nLink form request: \n" + article.metadata.request + "\n";
   }
 
   // Call llama

@@ -63,48 +63,6 @@ export class AffineClient {
   }
 
   async get(docId) {
-    const doc = new Y.Doc();
-    let done = false;
-    let stateVector = Buffer.from(Y.encodeStateVector(doc)).toString("base64");
-
-    while (!done) {
-      stateVector = Buffer.from(Y.encodeStateVector(doc)).toString("base64");
-
-      const res = await this.socket.emitWithAck("space:load-doc", {
-        spaceType: this.spaceType,
-        spaceId: this.spaceId,
-        docId,
-        stateVector,
-      });
-
-      if (res.error) {
-        throw new Error(res.error.message);
-      }
-
-      if (res.data?.missing) {
-        const missingBin = Buffer.from(res.data.missing, "base64");
-        Y.transact(doc, () => {
-          Y.applyUpdate(doc, missingBin);
-        });
-
-        if (this.isEmptyUpdate(missingBin) || stateVector == res.data.state) {
-          break;
-        } else {
-          stateVector = res.data.state;
-          console.log(
-            `[+] Applied ${missingBin.length} bytes of updates. State: ${res.data.state}`
-          );
-        }
-      } else {
-        break;
-      }
-    }
-    console.log("[+] No more missing updates, document fully synced");
-
-    return doc;
-  }
-  
-  async get(docId) {
     const url = `${this.serverUrl}/api/workspaces/${this.spaceId}/docs/${docId}`;
   
     const res = await fetch(url, {
