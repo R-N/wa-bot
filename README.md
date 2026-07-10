@@ -13,7 +13,8 @@ When someone messages the bot, it rephrases the conversation into a search query
 - Group-aware: replies in groups only when @-mentioned or already in an active session; always replies in private chats.
 - Human-like typing simulation and serialized, paced message sending.
 - Plugin architecture — add event handlers, message handlers, or webhooks by dropping a file in the right folder.
-- HTTP webhook to send messages (`POST /send-message`), with optional HMAC signature verification.
+- HTTP webhook to send messages (`POST /send-message`), gated by mandatory HMAC signature verification.
+- `npm test` — unit tests (`node:test`) for sessions, in-memory store, prompts, messaging queue, and webhook, with no external services required.
 
 ## Requirements
 
@@ -27,7 +28,7 @@ When someone messages the bot, it rephrases the conversation into a search query
 
 ```bash
 npm install --omit=dev
-cp .env.example .env   # then edit (no example is committed; see Configuration)
+cp .env.example .env   # then edit — see Configuration
 npm run start
 ```
 
@@ -45,9 +46,9 @@ All configuration is via environment variables in `.env`:
 | `QDRANT_HOST`, `QDRANT_PORT`, `QDRANT_COLLECTION` | Qdrant vector database |
 | `LLM_QUERY_SERVER_URL`, `LLM_QUERY_ROLE_FILE` | Query/rephrase LLM endpoint and its role prompt |
 | `LLM_REPLY_SERVER_URL`, `LLM_REPLY_ROLE_FILE` | Reply LLM endpoint and its role prompt |
-| `REDIS_URL`, `CHAT_SESSION_TTL_SECONDS` | Session store and session lifetime |
+| `REDIS_URL`, `CHAT_SESSION_TTL_SECONDS`, `CHAT_HISTORY_MAX` | Session store, session lifetime (default 900s), and max history entries kept per chat (default 50) |
 | `TRANSFORMERS_CACHE` | Where the embedding model is cached |
-| `WEBHOOK_SECRET` | If set, webhook requests must carry a valid `X-Signature` HMAC |
+| `WEBHOOK_SECRET` | **Required** to enable webhooks — unset means every webhook route returns 503. When set, requests must carry a valid `X-Signature` HMAC |
 | `*_BLACKLIST` / `*_WHITELIST` | Enable/disable plugins (see below) |
 
 Role prompt files live in `assets/roles/`.
@@ -70,7 +71,15 @@ The bot runs an Express server on port **3000**.
 { "phone": "628123456789", "message": "Hello!" }
 ```
 
-`phone` is normalized to digits only. If `WEBHOOK_SECRET` is set, include an `X-Signature` header containing the base64 HMAC-SHA256 of the raw request body.
+`phone` is normalized to digits and must be 8–15 digits long. `WEBHOOK_SECRET` must be set for this endpoint to respond at all; requests must include an `X-Signature` header containing the base64 HMAC-SHA256 of the raw request body.
+
+## Testing
+
+```bash
+npm test
+```
+
+Runs `test/**/*.test.js` under `node:test`. Covers the in-memory session store, `ChatSessionManager`, prompt building, the outgoing message queue, and the `/send-message` webhook handler — all in isolation, no Redis/Qdrant/AFFiNE/LLM servers needed.
 
 ## Docker
 
@@ -96,6 +105,7 @@ src/
   kb/                 knowledge base: Qdrant engine + AFFiNE client
   llm/                LLM client + prompt builder
 assets/roles/         LLM role prompt text files
+test/                 node:test unit tests
 ```
 
 For architecture details and contribution guidance, see [AGENTS.md](AGENTS.md).

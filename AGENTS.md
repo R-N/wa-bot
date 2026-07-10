@@ -6,13 +6,14 @@ Guidance for AI coding agents working in this repository. (Claude Code reads `CL
 
 WhatsApp bot built on [Baileys](https://github.com/WhiskeySockets/Baileys). It answers messages via a RAG pipeline: an LLM rephrases the conversation into a search query, a Qdrant vector store retrieves the most relevant article from an [AFFiNE](https://affine.pro) knowledge base, and a second LLM generates the reply grounded in that article. Also exposes an HTTP webhook for sending messages programmatically.
 
-ES modules (`"type": "module"`). No build step, no test suite, no linter configured.
+ES modules (`"type": "module"`). No build step, no linter configured. Tests use the built-in `node:test` runner.
 
 ## Commands
 
 ```bash
 npm install --omit=dev   # install deps (production only)
 npm run start            # run the bot (node src/index.js)
+npm test                 # run test/**/*.test.js via node --test
 ```
 
 Auth: on first run Baileys prints a QR code to the terminal (`qrcode-terminal`); scan it with WhatsApp. Credentials persist under `auth_info/` (gitignored) via `useMultiFileAuthState`. Delete that dir to force re-pairing.
@@ -61,13 +62,13 @@ Handlers get `{ sock, queueReply, queueMessage, sessionManager, senderId, groupI
 
 ### 3. Webhooks — `src/webhooks/*.js`
 
-Loaded by `src/server.js` into an Express app on **port 3000**. Optional HMAC-SHA256 verification: if `WEBHOOK_SECRET` is set, requests must carry a matching `X-Signature` (base64 of HMAC over the raw body). Route defaults to `/<filename>`, method to POST.
+Loaded by `src/server.js` into an Express app on **port 3000**. HMAC-SHA256 verification is **mandatory**: if `WEBHOOK_SECRET` is unset, every webhook route responds `503` (default-deny) rather than running open. When set, requests must carry a matching `X-Signature` header (base64 of HMAC over the raw body), compared with `crypto.timingSafeEqual`. Route defaults to `/<filename>`, method to POST.
 
-- `message.js` — `POST /send-message` with `{ phone, message }`; normalizes phone to `<digits>@s.whatsapp.net` and queues it.
+- `message.js` — `POST /send-message` with `{ phone, message }`; normalizes phone to digits and validates length (8–15) before building `<digits>@s.whatsapp.net` and queuing it.
 
 ### Sessions — `src/session.js`, `src/memory.js`
 
-`ChatSessionManager` stores session state and chat history in Redis, keyed `chat-session:<group|private>:<sender>` (+ `:history` list). **If Redis is unavailable at `init()`, it silently falls back to `InMemoryRedis`** (`memory.js`), a Map-backed shim implementing the subset of Redis used (`exists`, `setEx`, `lRange`, `rPush`, `expire`). History entries are `{ senderId, message, at }`; a null `senderId` marks a bot message.
+`ChatSessionManager` stores session state and chat history in Redis, keyed `chat-session:<group|private>:<sender>` (+ `:history` list), with TTL from `CHAT_SESSION_TTL_SECONDS` (default 900s) and history capped to `CHAT_HISTORY_MAX` entries (default 50, trimmed via `lTrim`). **If Redis is unavailable at `init()`, it falls back to `InMemoryRedis`** (`memory.js`), a Map-backed shim implementing the subset of Redis used (`exists`, `setEx`, `lRange`, `rPush`, `lTrim`, `expire`) with matching negative-index/inclusive-range semantics. History entries are `{ senderId, message, at }`; a null `senderId` marks a bot message. `extractMsg` pulls text from `conversation`, `extendedTextMessage`, image/video captions, button/list replies, and unwraps ephemeral/view-once wrappers.
 
 ### RAG pipeline — `src/kb/`, `src/llm/`
 
@@ -80,14 +81,20 @@ Loaded by `src/server.js` into an Express app on **port 3000**. Optional HMAC-SH
 
 ### Outgoing messages — `src/messaging.js`
 
-All sends go through a single FIFO queue (`queueMessage`) processed serially, with human-like presence simulation (`presenceSubscribe` → `composing` → `paused`) and randomized delays (`delayNoise`) between steps to avoid spammy-looking bursts.
+All sends go through a single FIFO queue (`queueMessage`) processed serially, with human-like presence simulation (`presenceSubscribe` → `composing` → `paused`) and randomized delays (`delayNoise`) between steps to avoid spammy-looking bursts. A per-message try/catch means one failed send logs and moves on instead of stalling the queue.
 
 ## Environment variables
 
-`.env` keys: `KB_SERVER_URL`, `KB_EMAIL`, `KB_PASSWORD`, `KB_SPACE_ID` (AFFiNE); `QDRANT_HOST`, `QDRANT_PORT`, `QDRANT_COLLECTION`; `LLM_QUERY_SERVER_URL`, `LLM_QUERY_ROLE_FILE`, `LLM_REPLY_SERVER_URL`, `LLM_REPLY_ROLE_FILE` (role files live in `assets/roles/`); `REDIS_URL`, `CHAT_SESSION_TTL_SECONDS`; `TRANSFORMERS_CACHE`.
+`.env` keys: `KB_SERVER_URL`, `KB_EMAIL`, `KB_PASSWORD`, `KB_SPACE_ID` (AFFiNE); `QDRANT_HOST`, `QDRANT_PORT`, `QDRANT_COLLECTION`; `LLM_QUERY_SERVER_URL`, `LLM_QUERY_ROLE_FILE`, `LLM_REPLY_SERVER_URL`, `LLM_REPLY_ROLE_FILE` (role files live in `assets/roles/`); `REDIS_URL`, `CHAT_SESSION_TTL_SECONDS`, `CHAT_HISTORY_MAX`; `TRANSFORMERS_CACHE`.
 
-Plugin filtering (comma-separated filenames, no `.js`): `HANDLER_BLACKLIST`/`HANDLER_WHITELIST` (handlers), `MESSAGE_HANDLER_BLACKLIST`/`MESSAGE_HANDLER_WHITELIST` (message handlers), `WEBHOOK_BLACKLIST`/`WEBHOOK_WHITELIST` (webhooks). `WEBHOOK_SECRET` enables webhook HMAC.
+Plugin filtering (comma-separated filenames, no `.js`): `HANDLER_BLACKLIST`/`HANDLER_WHITELIST` (handlers), `MESSAGE_HANDLER_BLACKLIST`/`MESSAGE_HANDLER_WHITELIST` (message handlers), `WEBHOOK_BLACKLIST`/`WEBHOOK_WHITELIST` (webhooks). `WEBHOOK_SECRET` is required to enable webhooks at all (see Webhooks above).
+
+See `.env.example` for a template with all keys.
+
+## Testing
+
+`test/*.test.js` uses `node:test` (zero extra deps) against `InMemoryRedis`/`ChatSessionManager`/`PromptBuilder`/the messaging queue/webhook handler directly — no live Redis, Qdrant, AFFiNE, or LLM server required. Run `npm test`.
 
 ## Known issues
 
-- `src/session.js` references an undefined `SESSION_TTL` in `touchSession()` and `appendHistory()`; the `CHAT_SESSION_TTL_SECONDS` env var is declared but never read. Wire the env var into a constant before relying on session TTLs.
+- `KB_PASSWORD` and other AFFiNE credentials in the local `.env` are real values checked into a gitignored file — rotate them if `.env` was ever committed (check `git log --all -- .env`).
