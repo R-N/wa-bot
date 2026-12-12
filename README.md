@@ -63,15 +63,37 @@ Each plugin layer can be filtered by comma-separated filenames (without `.js`):
 
 ## HTTP API
 
-The bot runs an Express server on port **3000**.
+Base URL: `http://localhost:3000` in the Compose stack. All routes below are `POST` and expect JSON. `WEBHOOK_WHITELIST` and `WEBHOOK_BLACKLIST` filter by webhook filename (for example, `message` controls `/send-message`).
 
-### `POST /send-message`
+Sign the exact request body with HMAC-SHA256 and send the **base64** digest in `X-Signature`. The saved webhook secret takes precedence over `WEBHOOK_SECRET`. Routes return `503` if no secret is available and `403` if the signature is missing or invalid. Route validation errors usually return plain text (`400`).
 
-```json
-{ "phone": "628123456789", "message": "Hello!" }
+| Path | JSON request | Success response |
+|---|---|---|
+| `/send-message` | `{"phone":"628123456789","message":"Hello!"}`. The normalized phone must contain 8–15 digits. | Plain-text `OK` means queued, not delivered. `500` if WhatsApp is not ready. |
+| `/chat` | `{"sessionId":"demo-1","text":"VPN-E42"}`. Session ID: 1–64 ASCII letters, digits, or hyphens. Text must not be blank. | `{replies:string[], actions:[{label,command}]}`. Replies are returned to the caller, not sent to a channel. History is scoped to this session ID. `/reset` clears it. |
+| `/whatsapp-status` | `{}` | `{connection, qr}`. `connection` is `connecting`, `open`, or `close`; `qr` is the current pairing payload or `null`. Keep it private. |
+| `/telegram-status` | `{}` | `{connection, username}`. `connection` is `disabled`, `connecting`, `connected`, `invalid`, `conflict`, or `error`; `username` may be `null`. |
+| `/rag-preview` | `{text, history?, retrieval_mode?, baseline?}`; see below. | `{reply, trace}`. No delivery or history write. |
+| `/rag-model` | `{"stage":"query"}` or `{"stage":"reply"}`. | `{stage, diagnostics}` or `{stage, error:"unavailable"}`. Diagnostics come from the model service. |
+| `/kb-index` | `{}` for status, `{"refresh":true}` to request a background refresh. | `{provider,state,documents,phrases,processed,total,updated_at}`. `state` is `idle`, `indexing`, `ready`, or `error`. `updated_at` is the last successful refresh time (ISO 8601) or `null`. |
+
+### Preview trace
+
+`text` is a nonblank question of up to 2,000 characters, not a slash command. Optional `history` accepts up to 12 entries `{"role":"user","text":"…"}` or `{"role":"assistant","text":"…"}`, up to 2,000 characters each. Omit `retrieval_mode` to use saved settings, or pass `dense` or `hybrid`. `baseline: true` uses query rewriting and the full article rather than the KB exact-match shortcut and section selection.
+
+`trace` includes `provider`, `mode`, `outcome`, `rewritten`, and `timings` (`rewrite_ms`, `retrieval_ms`, `reply_ms`, `total_ms`). When available, `evidence` identifies the article (`id`, `title`, `section`, `rank`) and includes relevant dense, lexical, or exact-match ranking fields. Optional `models.query` and `models.reply` contain model diagnostics. Outcomes: `answer`, `exact_reply`, `no_match`, `kb_unavailable`, `model_fallback`, `insufficient_evidence`.
+
+### Signed example
+
+Set `WEBHOOK_SECRET` in your shell to the effective secret before running:
+
+```bash
+BODY='{"text":"VPN-E42","retrieval_mode":"hybrid"}'
+SIG=$(printf '%s' "$BODY" | openssl dgst -sha256 -hmac "$WEBHOOK_SECRET" -binary | openssl base64 -A)
+curl -sS http://localhost:3000/rag-preview \
+  -H 'Content-Type: application/json' -H "X-Signature: $SIG" \
+  --data-binary "$BODY"
 ```
-
-`phone` is normalized to digits and must be 8–15 digits long. `WEBHOOK_SECRET` must be set for this endpoint to respond at all; requests must include an `X-Signature` header containing the base64 HMAC-SHA256 of the raw request body.
 
 ## Testing
 
