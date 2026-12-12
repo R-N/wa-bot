@@ -79,7 +79,7 @@ export class AffineClient {
     });
 
     if (!res.ok) {
-      throw new Error(`Failed to fetch document. Status: ${res.status}`);
+      throw Object.assign(new Error(`Failed to fetch document. Status: ${res.status}`), { status: res.status });
     }
 
     // The docs endpoint returns the raw binary Yjs update, not base64.

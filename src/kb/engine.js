@@ -11,6 +11,51 @@ function terms(text) {
     .filter(word => !STOP_WORDS.has(word));
 }
 
+const exactKey = text => text.normalize('NFKC').trim().toLowerCase().replace(/\s+/g, ' ');
+
+function sectionFor(content, query, original) {
+  const words = new Set([...terms(query), ...terms(original)]);
+  const sections = [];
+  let heading = '', lines = [], fence = '';
+  const flush = () => {
+    const body = lines.join('\n').trim();
+    if (body) sections.push({ heading, body });
+    lines = [];
+  };
+  for (const line of content.split('\n')) {
+    const marker = line.match(/^\s*(`{3,}|~{3,})/)?.[1];
+    if (marker) {
+      if (!fence) fence = marker;
+      else if (marker[0] === fence[0] && marker.length >= fence.length) fence = '';
+      lines.push(line);
+      continue;
+    }
+    const title = !fence && line.match(/^#{1,6}\s+(.+?)\s*#*\s*$/)?.[1];
+    if (title) {
+      flush();
+      heading = title;
+    } else if (!fence && !line.trim() && lines.length && !heading) {
+      flush();
+    } else {
+      lines.push(line);
+    }
+  }
+  flush();
+  let best, bestScore = 0;
+  for (const section of sections) {
+    let score = 0;
+    for (const word of new Set(terms(section.heading))) if (words.has(word)) score += 2;
+    for (const word of new Set(terms(section.body))) if (words.has(word)) score++;
+    if (score > bestScore) {
+      best = section;
+      bestScore = score;
+    }
+  }
+  // Preserve useful context when there is no lexical anchor, e.g. a semantic paraphrase.
+  if (!best || sections.length <= 1) return { content, section: best?.heading || null };
+  return { content: best.heading ? `## ${best.heading}\n${best.body}` : best.body, section: best.heading || null };
+}
+
 class LexicalIndex {
   constructor(points) {
     this.postings = new Map();
@@ -70,7 +115,7 @@ export class KnowledgeBaseEngine {
     this.kb = kb;
   }
 
-  async init() {
+  async init(progress = () => {}) {
     await this.kb.ensureLogin();
     const docs = await this.kb.listDocs();
     const points = new Map();
@@ -84,15 +129,24 @@ export class KnowledgeBaseEngine {
       const { pipeline } = await import('@xenova/transformers');
       this.model = await pipeline('feature-extraction', 'Xenova/paraphrase-multilingual-MiniLM-L12-v2');
     }
-    await this.syncPoints(points);
+    const counts = { documents: docs.length, phrases: points.size };
+    progress({ ...counts, processed: 0, total: points.size });
+    await this.syncPoints(points, processed => progress({ processed }));
     this.lexical = new LexicalIndex(points);
+    this.documentIds = new Set(docs.map(({ id }) => id));
+    this.exactKeys = new Map();
+    for (const { key, doc_id } of points.values()) {
+      const normalized = exactKey(key);
+      if (!this.exactKeys.has(normalized)) this.exactKeys.set(normalized, doc_id);
+      else if (this.exactKeys.get(normalized) !== doc_id) this.exactKeys.set(normalized, null);
+    }
   }
 
   async embed(text) {
     return Array.from((await this.model(text, { pooling: 'mean', normalize: true })).data);
   }
 
-  async syncPoints(points) {
+  async syncPoints(points, progress) {
     const collection = this.collectionName;
     const { exists } = await this.qclient.collectionExists(collection);
     if (!exists) {
@@ -114,15 +168,21 @@ export class KnowledgeBaseEngine {
     }
 
     let batch = [];
+    let processed = retained.size;
+    progress(processed);
     for (const [id, payload] of points) {
       if (retained.has(id)) continue;
       batch.push({ id, payload, vector: await this.embed(payload.key) });
       if (batch.length === PAGE_SIZE) {
         await this.qclient.upsert(collection, { points: batch, wait: true });
+        progress(processed += batch.length);
         batch = [];
       }
     }
-    if (batch.length) await this.qclient.upsert(collection, { points: batch, wait: true });
+    if (batch.length) {
+      await this.qclient.upsert(collection, { points: batch, wait: true });
+      progress(processed + batch.length);
+    }
 
     for (let i = 0; i < stale.length; i += PAGE_SIZE) {
       await this.qclient.delete(collection, { points: stale.slice(i, i + PAGE_SIZE), wait: true });
@@ -130,7 +190,37 @@ export class KnowledgeBaseEngine {
     console.info('KB index synced', { retained: retained.size, added: points.size - retained.size, removed: stale.length });
   }
 
-  async query(text, originalText, { hybrid = false } = {}) {
+  async exact(text) {
+    const key = exactKey(text);
+    let id = this.exactKeys.get(key);
+    if (id === null) return null;
+    if (id === undefined) {
+      for (const token of key.match(/[\p{L}\p{N}]+(?:[._/-][\p{L}\p{N}]+)*/gu) || []) {
+        if (!/\p{L}/u.test(token) || !/\p{N}/u.test(token)) continue;
+        const candidate = this.exactKeys.get(token);
+        if (candidate === null || (candidate !== undefined && id !== undefined && candidate !== id)) return null;
+        id ??= candidate;
+      }
+    }
+    return id === undefined ? null : this.loadMatch({ id, rank: 1, match: 'exact' }, text, text, false);
+  }
+
+  async loadMatch(evidence, query, originalText, baseline) {
+    if (!this.documentIds.has(evidence.id)) return null;
+    let article;
+    try {
+      article = await this.kb.getDocument(evidence.id);
+    } catch (err) {
+      if (err.status === 404) return null;
+      throw err;
+    }
+    const content = article?.content.trim();
+    if (!content) return null;
+    const selected = baseline ? { content, section: null } : sectionFor(content, query, originalText);
+    return { article, content: selected.content, section: selected.section, evidence };
+  }
+
+  async query(text, originalText, { hybrid = false, baseline = false } = {}) {
     const { groups } = await this.qclient.searchPointGroups(this.collectionName, {
       vector: await this.embed(text),
       group_by: 'doc_id',
@@ -159,8 +249,8 @@ export class KnowledgeBaseEngine {
     }
 
     for (const [i, evidence] of ranked.entries()) {
-      const article = await this.kb.getDocument(evidence.id);
-      if (article.content.trim()) return { article, evidence: { ...evidence, rank: i + 1 } };
+      const match = await this.loadMatch({ ...evidence, rank: i + 1 }, text, originalText, baseline);
+      if (match) return match;
     }
     return null;
   }

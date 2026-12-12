@@ -41,7 +41,7 @@ export class DocmostClient {
       this.token = null;
       return this.post(path, body, true);
     }
-    if (!res.ok) throw new Error(`Docmost ${path} failed with status ${res.status}`);
+    if (!res.ok) throw Object.assign(new Error(`Docmost ${path} failed with status ${res.status}`), { status: res.status });
     return (await res.json()).data;
   }
 

@@ -15,7 +15,7 @@ export class LLMClient {
     };
   }
 
-  async send(payload, options={}){
+  async send(payload) {
     // Serialize ourselves so the HMAC is computed over the exact bytes sent.
     const body = JSON.stringify(payload);
     const headers = { ...this.headers };
@@ -27,12 +27,17 @@ export class LLMClient {
         .digest('hex');
     }
 
-    const res = await axios.post(this.url, body, {
+    const { data } = await axios.post(this.url, body, {
       headers,
-      responseType: 'json'
+      responseType: 'json',
+      timeout: 120_000,
     });
 
-    return res.data.response || res.data.result || res.data.reply || res.data.text;
+    return {
+      text: data.response || data.result || data.reply || data.text,
+      finishReason: data.finish_reason ?? data.diagnostics?.finish_reason,
+      diagnostics: data.diagnostics,
+    };
   }
 
   async generate(prompt, options = {}) {
@@ -43,7 +48,7 @@ export class LLMClient {
       ...options,
     };
 
-    return this.send(payload, options);
+    return this.send(payload);
   }
 
   async generateReply(chatHistory, article=null, options={}){
@@ -58,6 +63,6 @@ export class LLMClient {
       ...options,
     }
     
-    return this.send(payload, options);
+    return this.send(payload);
   }
 }

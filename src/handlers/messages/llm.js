@@ -6,6 +6,8 @@ import { AffineClient } from '../../kb/affine.js';
 import { DocmostClient } from '../../kb/docmost.js';
 import { LLMClient } from '../../llm/client.js';
 import { readKbCredentials, readSettings } from '../../settings.js';
+import { exactReply } from '../../chat-actions.js';
+import { answerFromKnowledge } from '../../rag-answer.js';
 
 export const priority = 0;
 export const enabled = false;
@@ -30,91 +32,109 @@ const kbClients = {
 };
 if (!kbClients[provider]) throw new Error(`Unknown KB_PROVIDER: ${provider} (use affine or docmost)`);
 
-const errorCode = err => err.response?.status ?? err.code ?? err.name;
-
+const errorCode = err => err.response?.status ?? err.status ?? err.code ?? err.name;
+const index = { provider, state: 'idle', documents: 0, phrases: 0, processed: 0, total: 0, updated_at: null };
 let active;
 let initializeInOrder = Promise.resolve();
-export const init = async () => {
-  try {
-    const credentials = await readKbCredentials(provider);
-    if (active && active.email === credentials.email && active.password === credentials.password) return active.ready;
 
-    const state = { ...credentials };
-    active = state;
-    state.ready = initializeInOrder.then(async () => {
-      const engine = new KnowledgeBaseEngine(kbClients[provider](credentials), {
-        host: process.env.QDRANT_HOST || 'localhost',
-        port: parseInt(process.env.QDRANT_PORT || '6333'),
-        collectionName: `${process.env.QDRANT_COLLECTION || 'knowledge_base'}_${provider}`,
-      });
-      await engine.init();
-      return engine;
-    }).catch(err => {
-      if (active === state) active = null;
-      console.error('KB initialization failed:', errorCode(err));
-      return null;
-    });
-    initializeInOrder = state.ready;
-    return state.ready;
+async function scheduleIndex(refresh) {
+  let credentials;
+  try {
+    credentials = await readKbCredentials(provider);
   } catch (err) {
+    index.state = 'error';
     console.error('KB credentials unavailable:', errorCode(err));
-    return null;
+    return;
   }
-};
+  const same = active && active.email === credentials.email && active.password === credentials.password;
+  if (same && (active.running || (!refresh && active.valid))) return active;
+
+  const state = same ? active : { ...credentials };
+  active = state;
+  state.running = true;
+  Object.assign(index, { state: 'indexing', processed: 0, total: 0 });
+  const update = values => { if (active === state) Object.assign(index, values); };
+  state.ready = initializeInOrder.then(async () => {
+    state.engine ??= new KnowledgeBaseEngine(kbClients[provider](credentials), {
+      host: process.env.QDRANT_HOST || 'localhost',
+      port: parseInt(process.env.QDRANT_PORT || '6333'),
+      collectionName: `${process.env.QDRANT_COLLECTION || 'knowledge_base'}_${provider}`,
+    });
+    await state.engine.init(update);
+    state.valid = true;
+    update({ state: 'ready', updated_at: new Date().toISOString() });
+    return state.engine;
+  }).catch(err => {
+    state.valid = false;
+    update({ state: 'error' });
+    console.error('KB initialization failed:', errorCode(err));
+    return null;
+  }).finally(() => { state.running = false; });
+  initializeInOrder = state.ready;
+  return state;
+}
+
+export async function loadIndex(refresh = false) {
+  const state = await scheduleIndex(refresh);
+  if (!refresh && state?.valid) return state.engine;
+  return state?.ready ?? null;
+}
+
+export async function indexStatus(refresh = false) {
+  if (refresh || index.state === 'idle') await scheduleIndex(refresh);
+  return { ...index };
+}
+
+async function answer(text, history, settings, options = {}) {
+  return answerFromKnowledge({
+    text, history, settings, engine: await loadIndex(), query: llmQuery, reply: llmReply, provider, ...options,
+  });
+}
+
+export async function previewAnswer(text, rows, { retrieval_mode, baseline }) {
+  const settings = await readSettings();
+  if (retrieval_mode) settings.retrieval_mode = retrieval_mode;
+  const exact = exactReply(text, settings);
+  if (exact) {
+    return {
+      reply: exact.reply,
+      trace: {
+        provider, mode: settings.retrieval_mode, outcome: 'exact_reply', rewritten: false,
+        timings: { rewrite_ms: 0, retrieval_ms: 0, reply_ms: 0, total_ms: 0 },
+      },
+    };
+  }
+  const history = rows.map(row => ({ senderId: row.role === 'user' ? 'preview' : null, message: row.text }));
+  history.push({ senderId: 'preview', message: text });
+  return answer(text, history, settings, { diagnostics: true, baseline });
+}
+
+export async function probeModel(stage) {
+  try {
+    const settings = await readSettings();
+    const client = stage === 'query' ? llmQuery : llmReply;
+    const result = await client.generateReply(
+      [{ senderId: 'probe', message: 'Apa kata uji Helpdesk?' }],
+      stage === 'reply' ? 'Kata uji Helpdesk adalah siap.' : null,
+      { model: settings[`${stage}_model`], max_tokens: 24, diagnostics: true },
+    );
+    if (!result.text?.trim() || !result.diagnostics) return { stage, error: 'unavailable' };
+    return { stage, diagnostics: result.diagnostics };
+  } catch (err) {
+    console.error('Model probe failed:', errorCode(err));
+    return { stage, error: 'unavailable' };
+  }
+}
 
 export default async (msg, { text, senderId, groupId, queueReply, sessionManager, settings }) => {
   if (!text) return false;
   settings ??= await readSettings();
-  const { query_model, reply_model, retrieval_mode } = settings;
-  const engine = await init();
-  if (!engine) {
-    await queueReply({ text: 'Gagal mencari jawaban dari basis pengetahuan.' });
-    return true;
-  }
-  const chatHistory = await sessionManager.getChatHistory(senderId, groupId);
-  const chatHistoryQuery = chatHistory.filter(({ senderId }) => senderId != null);
-
-  let query = text;
-  try {
-    query = (await llmQuery.generateReply(chatHistoryQuery, null, { model: query_model }))?.trim() || text;
-  } catch (err) {
-    console.error('LLM query fallback:', errorCode(err));
-  }
-
-  let match;
-  try {
-    match = await engine.query(query, text, { hybrid: retrieval_mode === 'hybrid' });
-  } catch (err) {
-    console.error('KB search failed:', errorCode(err));
-    await queueReply({ text: 'Gagal mencari jawaban dari basis pengetahuan.' });
-    return true;
-  }
-  console.info('KB retrieval', { provider, mode: retrieval_mode, evidence: match?.evidence ?? null });
-  if (!match) {
-    await queueReply({ text: 'Maaf, saya tidak menemukan jawaban.' });
-    return true;
-  }
-
-  const { article, evidence } = match;
-  const articleContent = article.content.trim();
-  let footer = "";
-  if (article.metadata.public){
-    footer += "\n\nBaca lebih lanjut: \n" + article.metadata.url + "\n";
-  }
-  if (article.metadata.request){
-    footer += "\n\nLink form request: \n" + article.metadata.request + "\n";
-  }
-
-  // Call llama
-  let reply = articleContent;
-  try {
-    reply = await llmReply.generateReply(chatHistory, articleContent, {
-      model: reply_model, evidence_id: evidence.id,
-    });
-  } catch (err) {
-    console.error('LLM reply fallback:', errorCode(err));
-  }
-  await queueReply({ text: reply + footer });
-
+  const history = await sessionManager.getChatHistory(senderId, groupId);
+  const { reply, trace } = await answer(text, history, settings);
+  console.info('KB reply', {
+    provider, mode: trace.mode, outcome: trace.outcome, id: trace.evidence?.id,
+    match: trace.evidence?.match, rank: trace.evidence?.rank, timings: trace.timings,
+  });
+  await queueReply({ text: reply });
   return true;
 };

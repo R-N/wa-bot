@@ -9,6 +9,7 @@ import { ChatSessionManager } from './session.js'
 import { updateWhatsAppStatus } from './whatsapp-state.js'
 import { runTelegram } from './telegram.js'
 import { runTextChat } from './text-chat.js'
+import { loadIndex } from './handlers/messages/llm.js'
 
 const { rl, question } = createReadline()
 
@@ -110,6 +111,8 @@ const main = async () => {
 	app.listen(3000, () => {
 		console.log('Webhook server running on port 3000');
 	});
+	void loadIndex();
+	setInterval(() => void loadIndex(true), 15 * 60_000).unref();
 	runTelegram({ reply: runTextChat }).catch(() => console.error('Telegram polling stopped'));
 	await restartSock().catch(err => {
 		updateWhatsAppStatus({ connection: 'close' });
