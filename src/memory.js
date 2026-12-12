@@ -2,6 +2,7 @@ export class InMemoryRedis {
   constructor() {
     this.store = new Map();
     this.expiry = new Map();
+    this.nextSweep = 0;
   }
 
   async connect() {}
@@ -18,6 +19,30 @@ export class InMemoryRedis {
   async exists(key) {
     this._checkExpiry(key);
     return this.store.has(key) ? 1 : 0;
+  }
+
+  async set(key, value, { NX, EX } = {}) {
+    if (NX) {
+      const now = Date.now();
+      // Duplicate IDs often never recur, so lazy per-key expiry alone would leak.
+      if (now >= this.nextSweep) {
+        for (const [entry, expiry] of this.expiry) {
+          if (expiry <= now) this.del(entry);
+        }
+        this.nextSweep = now + 60_000;
+      }
+      this._checkExpiry(key);
+      if (this.store.has(key)) return null;
+    }
+    this.store.set(key, value);
+    if (EX === undefined) this.expiry.delete(key);
+    else this.expiry.set(key, Date.now() + EX * 1000);
+    return 'OK';
+  }
+
+  del(key) {
+    this.expiry.delete(key);
+    return Number(this.store.delete(key));
   }
 
   async setEx(key, ttlSeconds, value) {

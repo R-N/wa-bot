@@ -6,13 +6,17 @@ import { createReadline, startSock } from './socket.js'
 import { createMessagingHelpers } from './messaging.js'
 import { createServer } from './server.js'
 import { ChatSessionManager } from './session.js'
+import { updateWhatsAppStatus } from './whatsapp-state.js'
+import { runTelegram } from './telegram.js'
+import { runTextChat } from './text-chat.js'
 
 const { rl, question } = createReadline()
 
 var sock = null
-var auth_info = null
 
 const getSock = () => sock
+const sessionManager = new ChatSessionManager(null)
+let sessionReady
 
 const { queueMessage } = createMessagingHelpers(getSock)
 
@@ -70,30 +74,27 @@ const loadHandlers = async () => {
 }
 
 const restartSock = async () => {
-	({ sock, auth_info } = await startSock(logger))
+	updateWhatsAppStatus({ connection: 'connecting' })
+	const { sock: socket, auth_info: socketAuth } = await startSock(logger)
+	sock = socket
+	socket.ev.on('connection.update', update => {
+		if (sock === socket) updateWhatsAppStatus(update)
+	})
 
-	const botId = auth_info.state.creds.me?.id || sock.user?.id || null;
-	console.log('Bot ID:', botId);
-	let sessionManager = null;
-	try{
-		sessionManager = new ChatSessionManager(
-			botId
-		);
-		await sessionManager.init();
-	}catch(err){
-		console.error(err);
-		sessionManager = null;
-	}
+	// Unset until the first QR pairing; Baileys reconnects (restartSock) once paired.
+	sessionManager.botId = socketAuth.state.creds.me?.id;
+	await (sessionReady ??= sessionManager.init());
 
-	sock.ev.process(async (events) => {
+	socket.ev.process(async (events) => {
+		if (sock !== socket) return
 		for (const [eventName, eventData] of Object.entries(events)) {
 			const callbacks = handlers.get(eventName) || []
 			for (const cb of callbacks) {
 				await cb(eventData, {
 					getSock,
 					queueMessage,
-					auth_info,
-					saveCreds: auth_info.saveCreds,
+					auth_info: socketAuth,
+					saveCreds: socketAuth.saveCreds,
 					restart: restartSock,
 					sessionManager
 				})
@@ -104,11 +105,15 @@ const restartSock = async () => {
 
 const main = async () => {
 	await loadHandlers();
-	await restartSock();
 
 	const app = await createServer(getSock, queueMessage);
 	app.listen(3000, () => {
 		console.log('Webhook server running on port 3000');
+	});
+	runTelegram({ reply: runTextChat }).catch(() => console.error('Telegram polling stopped'));
+	await restartSock().catch(err => {
+		updateWhatsAppStatus({ connection: 'close' });
+		console.error('WhatsApp startup failed:', err.code ?? err.name);
 	});
 }
 

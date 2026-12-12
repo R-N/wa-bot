@@ -3,6 +3,8 @@ import { InMemoryRedis } from './memory.js'; // Adjust path
 
 const SESSION_TTL = parseInt(process.env.CHAT_SESSION_TTL_SECONDS || process.env.SESSION_TTL || '900', 10);
 const HISTORY_MAX = parseInt(process.env.CHAT_HISTORY_MAX || '50', 10);
+const DELIVERY_TTL = 24 * 60 * 60;
+const inFlight = new Map();
 
 export class ChatSessionManager {
   constructor(botId, redisUrl = null) {
@@ -72,12 +74,34 @@ export class ChatSessionManager {
     return sessionActive || isTagged || isPrivate;
   }
 
-  async touchSession(msg) {
+  async touchSession(msg, { record = true } = {}) {
     const { senderId, groupId, text } = this.extractMsg(msg);
 
     const key = this.sessionKey(senderId, groupId);
     await this.client.setEx(key, SESSION_TTL, 'active');
-    if (text) await this.appendHistory(key, senderId, text);
+    if (record && text) await this.appendHistory(key, senderId, text);
+  }
+
+  async inOrder(senderId, groupId, work) {
+    const key = this.sessionKey(senderId, groupId);
+    const previous = inFlight.get(key);
+    const current = (previous ? previous.catch(() => {}) : Promise.resolve()).then(work);
+    inFlight.set(key, current);
+    try {
+      return await current;
+    } finally {
+      if (inFlight.get(key) === current) inFlight.delete(key);
+    }
+  }
+
+  async claimMessage(senderId, groupId, id) {
+    if (id == null) return true;
+    const key = `chat-delivery:${JSON.stringify([this.sessionKey(senderId, groupId), id])}`;
+    return await this.client.set(key, '1', { NX: true, EX: DELIVERY_TTL }) === 'OK';
+  }
+
+  async clearHistory(key) {
+    await this.client.del(key + ':history');
   }
 
   async getChatHistory(senderId, groupId) {

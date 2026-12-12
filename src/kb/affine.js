@@ -217,7 +217,7 @@ export class AffineClient {
       .filter(Boolean)
       .join("; ");
 
-    console.log("[+] Login successful, received cookies:", this.cookies);
+    console.log("[+] AFFiNE login successful");
   }
   connect() {
     this.socket = io(this.serverUrl, {
@@ -363,6 +363,14 @@ export class AffineClient {
       return props[docId];
     }
     return props;
+  }
+
+  // Every doc with its `keys` property (a JSON array of search phrases) parsed.
+  async listDocs() {
+    await this.getPropDefs();
+    await this.getDocs();
+    const props = await this.getProps();
+    return this.docs.map(({ id }) => ({ id, keys: props[id]?.keys ? JSON.parse(props[id].keys) : [] }));
   }
 
   getDocUrl(docId){

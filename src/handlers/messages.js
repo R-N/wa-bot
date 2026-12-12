@@ -2,6 +2,8 @@ import fs from 'fs'
 import path from 'path'
 import { fileURLToPath } from 'url'
 import { isJidNewsletter } from '@whiskeysockets/baileys'
+import { readSettings } from '../settings.js'
+import { respondToChat } from '../chat-actions.js'
 
 export const event = 'messages.upsert'
 export const enabled = true
@@ -62,6 +64,11 @@ await loadMessageHandlers()
 
 export default async (upsert, { getSock, queueMessage, sessionManager }) => {
 	if (upsert.type !== 'notify') return
+	const settings = await readSettings().catch(err => {
+		console.error('Could not read helpdesk settings:', err.code ?? err.name)
+		return null
+	})
+	if (!settings?.whatsapp_replies) return
 
 	for (const msg of upsert.messages) {
 		const { text, senderId, groupId } = sessionManager.extractMsg(msg);
@@ -69,28 +76,24 @@ export default async (upsert, { getSock, queueMessage, sessionManager }) => {
 			continue
 		}
 
-		const sock = getSock()
+		await sessionManager.inOrder(senderId, groupId, async () => {
+			if (!(await sessionManager.isTalkingToMe(msg))) return
+			if (!(await sessionManager.claimMessage(senderId, groupId, msg.key.id))) return
 
-		if (!(await sessionManager.isTalkingToMe(msg))){
-			continue;
-		}
-
-		await sessionManager.touchSession(msg);
-
-		await sock.readMessages([msg.key]);
-
-		const queueReply = async (msg2) => {
-			queueMessage(msg.key.remoteJid, msg2);
-			const sessionKey = sessionManager.sessionKey(senderId, groupId);
-			await sessionManager.appendHistory(sessionKey, null, msg2.text);
-		}
-
-		for (const handler of messageHandlers) {
-			const handled = await handler.fn(msg, {
-				sock, queueReply, queueMessage, sessionManager,
-				senderId, groupId, text
+			const sock = getSock()
+			await sock.readMessages([msg.key]).catch(err => console.warn('Read receipt failed:', err.code ?? err.name))
+			await respondToChat({
+				msg, text, senderId, groupId, sessionManager, settings,
+				deliver: reply => queueMessage(msg.key.remoteJid, reply.actions ? { text: reply.text } : reply),
+				ask: async queueReply => {
+					for (const handler of messageHandlers) {
+						if (await handler.fn(msg, {
+							sock, queueReply, queueMessage, sessionManager,
+							senderId, groupId, text, settings
+						})) break
+					}
+				},
 			})
-			if (handled) break
-		}
+		})
 	}
 }
