@@ -16,7 +16,7 @@ const whitelist = whitelistEnv.split(',').map(f => f.trim()).filter(Boolean)
 // Returns true when the request carries a valid HMAC signature.
 const verifySignature = (req) => {
 	const providedSig = req.get('X-Signature')
-	if (!providedSig) return false
+	if (!providedSig || !req.rawBody) return false
 
 	const expectedSig = crypto.createHmac('sha256', WEBHOOK_SECRET)
 		.update(req.rawBody)

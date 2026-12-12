@@ -34,7 +34,7 @@ RUN chmod +x /app/setup.sh /app/entrypoint.sh
 
 ENV TRANSFORMERS_CACHE=/app/cache
 RUN mkdir -p /app/cache
-RUN node -e "import('@xenova/transformers').then(async ({ pipeline }) => { await pipeline('feature-extraction', 'Xenova/paraphrase-multilingual-MiniLM-L12-v2') })"
+# RUN node -e "import('@xenova/transformers').then(async ({ pipeline }) => { await pipeline('feature-extraction', 'Xenova/paraphrase-multilingual-MiniLM-L12-v2') })"
 
 RUN [ -f entrypoint.sh ] || (echo "ERROR: entrypoint.sh missing!" && exit 1)
 RUN [ -f /app/entrypoint.sh ] || (echo "ERROR: /app/entrypoint.sh missing!" && exit 1)

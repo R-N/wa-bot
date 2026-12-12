@@ -37,11 +37,11 @@ export const createMessagingHelpers = (sockRef) => {
 		try {
 			while (messageQueue.length) {
 				const { jid, msg } = messageQueue.shift()
+				// One failed send must not kill the loop and leave the queue stuck.
 				try {
 					await sendMessageWTyping(jid, msg)
 				} catch (err) {
-					// Don't let one failed send wedge the whole queue.
-					console.error(`Failed to send message to ${jid}:`, err?.message || err)
+					console.error(`Failed to send to ${jid}:`, err?.message || err)
 				}
 			}
 		} finally {

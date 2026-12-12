@@ -28,7 +28,12 @@ export class InMemoryRedis {
   async lRange(key, start, stop) {
     this._checkExpiry(key);
     const list = this.store.get(key) || [];
-    return list.slice(start, stop + 1);
+    const len = list.length;
+    // Redis LRANGE: negative indices count from the end, stop is inclusive,
+    // and stop === -1 means "through the last element".
+    const s = start < 0 ? Math.max(len + start, 0) : start;
+    const e = stop < 0 ? len + stop : stop;
+    return list.slice(s, e + 1);
   }
 
   async rPush(key, value) {
@@ -36,6 +41,17 @@ export class InMemoryRedis {
     const list = this.store.get(key) || [];
     list.push(value);
     this.store.set(key, list);
+  }
+
+  async lTrim(key, start, stop) {
+    this._checkExpiry(key);
+    const list = this.store.get(key);
+    if (!list) return;
+    // Translate negative indices the way Redis LTRIM does (inclusive stop).
+    const len = list.length;
+    const s = start < 0 ? Math.max(len + start, 0) : start;
+    const e = stop < 0 ? len + stop : stop;
+    this.store.set(key, list.slice(s, e + 1));
   }
 
   async expire(key, ttlSeconds) {

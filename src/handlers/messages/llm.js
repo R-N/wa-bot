@@ -41,9 +41,8 @@ export const init = async () => {
       initializing = false;
     }
   } catch (err) {
-    console.error('Engine init failed:', err);
     initializing = false;
-    return true;
+    console.error('Engine init failed:', err);
   }
 };
 
